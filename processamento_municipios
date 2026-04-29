@@ -1,0 +1,128 @@
+# ==============================================================================
+# PROCESSAMENTO — MUNICÍPIOS BRASILEIROS
+# Entrada:  coleta/dados_brutos/dtb_{ano}/  +  meta_municipios.txt
+# Saída:    processamento/dados_processados/municipios.csv
+# ==============================================================================
+# Schema de saída:
+#   cod_uf | sigla_uf | cod_municipio | cod_ibge_7 | nome_municipio |
+#   nome_municipio_original | cod_regiao_intermediaria |
+#   nome_regiao_intermediaria | cod_regiao_imediata | nome_regiao_imediata
+# ==============================================================================
+
+library(readxl)
+library(dplyr)
+library(stringi)
+library(stringr)
+library(readr)
+library(glue)
+
+dir.create("processamento/dados_processados", recursive = TRUE, showWarnings = FALSE)
+
+# ------------------------------------------------------------------------------
+# Utilitários
+# ------------------------------------------------------------------------------
+
+limpar_texto <- function(x) {
+  x |>
+    stri_trans_general("Latin-ASCII") |>
+    str_to_upper() |>
+    str_squish()
+}
+
+# ------------------------------------------------------------------------------
+# 1. LEITURA DOS METADADOS DA COLETA
+# ------------------------------------------------------------------------------
+
+meta_path <- "coleta/dados_brutos/meta_municipios.txt"
+
+if (!file.exists(meta_path)) {
+  stop("Metadados não encontrados. Execute coleta/coleta_municipios.R primeiro.")
+}
+
+meta    <- readLines(meta_path)
+ano_dtb <- str_extract(meta[grepl("^ano_dtb=", meta)], "(?<=ano_dtb=).+")
+xls_path <- str_extract(meta[grepl("^xls_path=", meta)], "(?<=xls_path=).+")
+
+if (!file.exists(xls_path)) {
+  stop(glue("Arquivo XLS não encontrado: {xls_path}"))
+}
+
+message(glue("📄 Lendo DTB {ano_dtb}: {basename(xls_path)}"))
+
+# ------------------------------------------------------------------------------
+# 2. INSPECÇÃO — abas e colunas
+# ------------------------------------------------------------------------------
+
+abas <- excel_sheets(xls_path)
+message(glue("Abas disponíveis: {paste(abas, collapse = ' | ')}"))
+
+# Usa a primeira aba (padrão DTB). Se necessário, ajuste aqui.
+raw_preview <- read_excel(xls_path, sheet = 1, col_types = "text", n_max = 10)
+message("Primeiras colunas encontradas (preview):")
+print(names(raw_preview))
+
+# ------------------------------------------------------------------------------
+# 3. LEITURA COM SKIP
+# O DTB geralmente tem 6 linhas de cabeçalho antes dos dados.
+# Ajuste skip= se os nomes das colunas não baterem.
+# ------------------------------------------------------------------------------
+
+raw <- read_excel(xls_path, sheet = 1, col_types = "text", skip = 6)
+
+# Confirma colunas esperadas
+colunas_esperadas <- c("UF", "Nome_UF", "Município", "Código Município Completo",
+                        "Nome_Município")
+ausentes <- setdiff(colunas_esperadas, names(raw))
+
+if (length(ausentes) > 0) {
+  message("⚠ Colunas não encontradas com o skip=6 padrão. Tentando skip=5...")
+  raw <- read_excel(xls_path, sheet = 1, col_types = "text", skip = 5)
+
+  ausentes2 <- setdiff(colunas_esperadas, names(raw))
+  if (length(ausentes2) > 0) {
+    message("Colunas disponíveis no arquivo:")
+    print(names(raw))
+    stop("Estrutura do DTB mudou. Ajuste o mapeamento de colunas abaixo.")
+  }
+}
+
+# ------------------------------------------------------------------------------
+# 4. LIMPEZA E PADRONIZAÇÃO
+# ------------------------------------------------------------------------------
+
+municipios <- raw |>
+  transmute(
+    cod_uf                    = UF,
+    sigla_uf                  = Nome_UF,
+    cod_municipio             = Município,
+    cod_ibge_7                = `Código Município Completo`,
+    nome_municipio            = limpar_texto(`Nome_Município`),
+    nome_municipio_original   = `Nome_Município`,
+    cod_regiao_intermediaria  = `Região Geográfica Intermediária`,
+    nome_regiao_intermediaria = limpar_texto(`Nome Região Geográfica Intermediária`),
+    cod_regiao_imediata       = `Região Geográfica Imediata`,
+    nome_regiao_imediata      = limpar_texto(`Nome Região Geográfica Imediata`)
+  ) |>
+  filter(!is.na(cod_ibge_7), !is.na(cod_municipio))
+
+# ------------------------------------------------------------------------------
+# 5. VALIDAÇÃO
+# ------------------------------------------------------------------------------
+
+n_municipios <- nrow(municipios)
+n_ufs        <- n_distinct(municipios$sigla_uf)
+
+message(glue("Municípios: {n_municipios} | UFs: {n_ufs}"))
+
+# Esperado: ~5.570 municípios e 27 UFs. Emite aviso se divergir muito.
+if (n_municipios < 5500 || n_ufs < 27) {
+  message("⚠ Contagem abaixo do esperado. Verifique o arquivo fonte.")
+}
+
+# ------------------------------------------------------------------------------
+# 6. EXPORT
+# ------------------------------------------------------------------------------
+
+write_csv(municipios, "processamento/dados_processados/municipios.csv")
+
+message(glue("✅ {n_municipios} municípios ({n_ufs} UFs) → processamento/dados_processados/municipios.csv"))
