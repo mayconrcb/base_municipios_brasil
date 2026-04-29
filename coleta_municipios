@@ -1,0 +1,102 @@
+# ==============================================================================
+# COLETA — MUNICÍPIOS BRASILEIROS (DTB mais recente)
+# Fonte: IBGE — Divisão Territorial Brasileira (DTB)
+# FTP raiz: https://geoftp.ibge.gov.br/organizacao_do_territorio/
+#            estrutura_territorial/divisao_territorial/
+# Pasta de saída: coleta/dados_brutos/
+# ==============================================================================
+# A função descobrir_ano_dtb() detecta automaticamente o ano mais recente
+# disponível no FTP do IBGE, sem necessidade de atualizar a URL manualmente.
+# ==============================================================================
+
+library(httr2)
+library(glue)
+
+dir.create("coleta/dados_brutos", recursive = TRUE, showWarnings = FALSE)
+
+# ------------------------------------------------------------------------------
+# 1. DESCOBERTA DINÂMICA DO ANO MAIS RECENTE
+# ------------------------------------------------------------------------------
+
+BASE_DTB <- "https://geoftp.ibge.gov.br/organizacao_do_territorio/estrutura_territorial/divisao_territorial/"
+
+descobrir_ano_dtb <- function(base_url, ano_max = as.integer(format(Sys.Date(), "%Y")), janela = 6) {
+  message("Procurando versão mais recente do DTB...")
+
+  for (ano in seq(ano_max, ano_max - janela)) {
+    url_zip <- glue("{base_url}{ano}/DTB_{ano}.zip")
+
+    ok <- tryCatch({
+      resp <- req_perform(
+        request(url_zip) |> req_method("HEAD") |> req_error(is_error = \(r) FALSE)
+      )
+      resp_status(resp) == 200
+    }, error = function(e) FALSE)
+
+    if (ok) {
+      message(glue("✅ DTB {ano} encontrado."))
+      return(list(ano = ano, url = url_zip))
+    } else {
+      message(glue("  {ano}: não disponível ainda."))
+    }
+  }
+
+  stop("Nenhuma versão do DTB encontrada no intervalo verificado.")
+}
+
+dtb_info <- descobrir_ano_dtb(BASE_DTB)
+ano_dtb  <- dtb_info$ano
+url_dtb  <- dtb_info$url
+
+# ------------------------------------------------------------------------------
+# 2. DOWNLOAD E EXTRAÇÃO
+# ------------------------------------------------------------------------------
+
+zip_path   <- glue("coleta/dados_brutos/DTB_{ano_dtb}.zip")
+extr_dir   <- glue("coleta/dados_brutos/dtb_{ano_dtb}")
+
+if (!file.exists(zip_path)) {
+  message(glue("⬇  Baixando DTB {ano_dtb}..."))
+  download.file(url_dtb, zip_path, mode = "wb")
+  message(glue("  ✅ {format(file.info(zip_path)$size / 1024^2, digits = 2)} MB"))
+} else {
+  message(glue("⏭  DTB {ano_dtb}: arquivo já existe, pulando download."))
+}
+
+if (!dir.exists(extr_dir)) {
+  message(glue("📦 Extraindo DTB {ano_dtb}..."))
+  unzip(zip_path, exdir = extr_dir)
+} else {
+  message(glue("⏭  DTB {ano_dtb}: já extraído."))
+}
+
+# ------------------------------------------------------------------------------
+# 3. IDENTIFICAÇÃO DO ARQUIVO XLS/XLSX
+# ------------------------------------------------------------------------------
+
+# O DTB pode conter .xls ou .xlsx dependendo do ano
+arquivos_xls <- list.files(extr_dir, pattern = "MUNICIPIOS\\.(xls|xlsx)$",
+                            recursive = TRUE, full.names = TRUE, ignore.case = TRUE)
+
+if (length(arquivos_xls) == 0) {
+  # Fallback: qualquer XLS com MUNICIPIO no nome
+  arquivos_xls <- list.files(extr_dir, pattern = "MUNICIPIO.*\\.(xls|xlsx)$",
+                               recursive = TRUE, full.names = TRUE, ignore.case = TRUE)
+}
+
+if (length(arquivos_xls) == 0) {
+  message("Arquivos disponíveis na pasta extraída:")
+  print(list.files(extr_dir, recursive = TRUE))
+  stop("Arquivo de municípios não encontrado. Inspecione a pasta acima.")
+}
+
+xls_path <- arquivos_xls[1]
+message(glue("📄 Arquivo identificado: {basename(xls_path)}"))
+
+# Salva referência para o processamento
+writeLines(
+  c(glue("ano_dtb={ano_dtb}"), glue("xls_path={xls_path}")),
+  "coleta/dados_brutos/meta_municipios.txt"
+)
+
+message("✅ Coleta concluída. Execute processamento/processamento_municipios.R")
